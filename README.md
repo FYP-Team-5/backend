@@ -2,7 +2,7 @@
 
 FastAPI service for an LLM-assisted short-answer assessment system. It provides
 student/staff identity (registration, login, JWT auth), a course/test catalog
-with rubric- or few-shot-based questions, durable background grading of student
+with rubric-based questions, durable background grading of student
 attempts by two LLM adapters, versioned CSV training datasets with automatic
 collection from closed tests, and the registration/deployment lifecycle for
 retrained grading and feedback model candidates.
@@ -79,24 +79,19 @@ transaction.
 Course
 └── Test (max_attempts, starts_at, ends_at, early-end)
     └── Question (external_id, max_score, score_increment, model_answer)
-        ├── Rubric — criteria list, each with its own score   (grading method "rubric")
-        └── Examples — excellent / average / poor exemplars   (grading method "fewshot")
+        └── Rubric — criteria list, each with its own score
 ```
 
-Questions, rubrics, and examples can be authored as JSON or from CSV uploads
+Questions and rubrics can be authored as JSON or from CSV uploads
 (`csv_import.py`, a real RFC 4180 parser; rows join to questions by an
 instructor-supplied `id` column, never by position):
 
 - Questions: `id, prompt, max_score, score_increment[, model_answer]`
 - Criteria: `id, criteria, criteria_max_score[, model_answer]` — one row per
   criterion, grouped by `id`
-- Examples: `id, good_answer, good_score, average_answer, average_score,
-  bad_answer, bad_score` — one row per question
 
-If a question has **both** a rubric and examples attached, an instructor must
-choose one via `PUT /tests/{id}/questions/{qid}/grading-method`; attempt
-creation fails with 409 while the choice is missing (or while neither is
-attached). Test availability is computed on every request: a test opens at
+Attempt creation fails with 409 while a question has no rubric attached.
+Test availability is computed on every request: a test opens at
 `starts_at`, closes at `ends_at` or when an instructor ends it early
 (`POST /tests/{id}/end`, idempotent). Closure blocks new attempts and
 submissions; accepted grading, result viewing, retry, and instructor editing
@@ -149,9 +144,6 @@ Mechanism notes:
   aliases must differ. Feedback's prompt matches the one used to train the
   feedback adapter in the
   [feedback repository](../feedback).
-- **Few-shot questions** are graded holistically by one call to
-  `LLM_MODEL`, which returns `{score, feedback}` against the
-  excellent/average/poor exemplars.
 - **Leased, recoverable work.** Jobs are claimed with
   `SELECT ... FOR UPDATE SKIP LOCKED` plus a lease token and renewable
   lease (60 s, renewed every 20 s). Crashed or expired claims are reclaimed
@@ -204,11 +196,8 @@ flowchart TD
 ```mermaid
 flowchart TD
     A["POST /courses"] --> B["POST /courses/{id}/tests/csv<br/>(questions CSV + end date)"]
-    B --> C["POST /tests/{id}/criteria/csv<br/>(rubric CSV) or examples CSV"]
-    C --> D{"Rubric + examples both present?"}
-    D -->|Yes| E["PUT .../questions/{qid}/grading-method"]
-    D -->|No| F["Wait for student submissions"]
-    E --> F
+    B --> C["POST /tests/{id}/criteria/csv<br/>(rubric CSV)"]
+    C --> F["Wait for student submissions"]
     F --> G["GET /tests/{id}/submissions (poll 5s)<br/>PATCH deadline / POST end when done"]
     G --> H["GET .../submissions/{aid}<br/>PATCH .../grades (revision-checked)"]
     H --> I["GET /tests/{id}/training-export<br/>auto-collection progress"]
@@ -296,13 +285,12 @@ flowchart TD
 
 - Student/staff registration, login, token-protected profile API, and
   instructor user administration (activate/deactivate, list, read).
-- Course/test catalog with CSV authoring for questions, rubric criteria, and
-  few-shot examples; deadline windows and early closure.
+- Course/test catalog with CSV authoring for questions and rubric
+  criteria; deadline windows and early closure.
 - Durable background grading by two adapters — the grading adapter
   returns a binary 0/1 label per rubric criterion, and the feedback adapter
   writes tutor feedback from those met/unmet decisions — with checkpointing,
-  leases, retries, and replay-safe submission; ad-hoc few-shot grading of a
-  single answer (not persisted).
+  leases, retries, and replay-safe submission.
 - Instructor submission review with revision-checked grade/criterion
   overrides and audit trail.
 - Versioned, checksummed training-dataset publication with automatic
@@ -387,10 +375,7 @@ student or instructor JWT; "API key" means the optional `X-API-Key` gate.
 | `GET` | `courses/{course_id}/tests` | API key + bearer | List tests with role-appropriate detail |
 | `GET` | `tests/{test_id}` | API key + bearer | Read a test with role-appropriate detail |
 | `PUT` | `tests/{test_id}/questions/{question_id}/rubric` | API key + instructor | Replace a question's rubric |
-| `PUT` | `tests/{test_id}/questions/{question_id}/grading-method` | API key + instructor | Choose rubric vs few-shot |
 | `POST` | `tests/{test_id}/criteria/csv` | API key + instructor | Attach rubrics from CSV |
-| `POST` | `tests/{test_id}/examples/csv` | API key + instructor | Attach few-shot examples from CSV |
-| `POST` | `tests/{test_id}/questions/{question_id}/grade-fewshot` | API key + instructor | Ad-hoc few-shot grade, not persisted |
 | `POST` | `tests/{test_id}/attempts` | API key + student | Start an attempt |
 | `GET` | `tests/{test_id}/attempts` | API key + student | List own attempts |
 | `POST` | `tests/{test_id}/attempts/{attempt_id}/grade` | API key + student | Submit answers (`finalize` optional), start grading |
